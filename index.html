@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CRM Verified Summary & Management Dashboard</title>
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- XLSX Library to read Excel files -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  
+  <script>
+    // ⚠️ REPLACE THIS WITH YOUR DEPLOYED APPS SCRIPT WEB APP URL
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxuuTjtwbJKL2MBiwEpQGljYuuFId7T5I2kfTNG_vmzi4pjL5zs0kgO9E1Fr3LjNIFS/exec"; 
+    
+    let historyTasks = [];
+    let openTasks = [];
+    let uploadedExcelData = [];
+    let currentView = "history"; // 'history' or 'open'
+
+    // 🌟 ഫിൽട്ടറുകൾ ക്ലിയർ ചെയ്യുന്ന പ്രത്യേക ഫങ്ഷൻ
+    function clearAllFilters() {
+      const searchInput = document.getElementById("searchInput");
+      if (searchInput) searchInput.value = "";
+      
+      if (document.getElementById("statusFilter")) document.getElementById("statusFilter").value = "";
+      if (document.getElementById("workTypeFilter")) document.getElementById("workTypeFilter").value = "";
+      if (document.getElementById("brandFilter")) document.getElementById("brandFilter").value = "";
+      if (document.getElementById("verificationFilter")) document.getElementById("verificationFilter").value = "";
+      if (document.getElementById("technicianFilter")) document.getElementById("technicianFilter").value = "";
+      if (document.getElementById("fromDateFilter")) document.getElementById("fromDateFilter").value = "";
+      if (document.getElementById("toDateFilter")) document.getElementById("toDateFilter").value = "";
+    }
+
+    // 1. Fetch Data from Sheet
+    async function loadTasks() {
+      clearAllFilters();
+
+      const tbody = document.getElementById("taskTableBody");
+      tbody.innerHTML = `<tr><td colspan="12" class="text-center py-8 text-blue-600 font-bold">Data Loading... Please wait...</td></tr>`;
+
+      try {
+        const response = await fetch(SCRIPT_URL);
+        const responseData = await response.json();
+
+        if (responseData.error) {
+          tbody.innerHTML = `<tr><td colspan="12" class="text-center py-8 text-red-600 font-bold">${responseData.error}</td></tr>`;
+          return;
+        }
+
+        historyTasks = responseData.historyTasks || [];
+        openTasks = responseData.openTasks || [];
+        const techniciansFromPasswords = responseData.technicians || [];
+
+        populateTechnicianFilter(techniciansFromPasswords);
+        
+        clearAllFilters();
+        applyFilters(); 
+
+        // 🌟 ബ്രൗസർ റീലോഡ് ആയ ശേഷം Autofill ചെയ്യുന്നത് പൂർണ്ണമായി ഒഴിവാക്കാൻ:
+        setTimeout(() => {
+          clearAllFilters();
+          applyFilters();
+        }, 100);
+
+      } catch (error) {
+        console.error("Error loading sheet data:", error);
+        tbody.innerHTML = `<tr><td colspan="12" class="text-center py-8 text-red-600 font-bold">Failed to load data. Check URL or Permissions!</td></tr>`;
+      }
+    }
+
+    // 2. Toggle View Mode (History vs Open Tasks)
+    function switchViewMode(isOpenTasks) {
+      currentView = isOpenTasks ? "open" : "history";
+      
+      const titleLabel = document.getElementById("tableTitleLabel");
+      if (currentView === "open") {
+        titleLabel.innerText = "📋 Open Tasks Sheet Data";
+        titleLabel.className = "text-sm font-bold text-orange-600 uppercase tracking-wide";
+      } else {
+        titleLabel.innerText = "📜 History Sheet Data";
+        titleLabel.className = "text-sm font-bold text-blue-600 uppercase tracking-wide";
+      }
+
+      applyFilters();
+    }
+
+    // 3. Populate Technicians Dropdown
+    function populateTechnicianFilter(technicians) {
+      const techSelect = document.getElementById("technicianFilter");
+      const modalTechSelect = document.getElementById("modalTechnician");
+      
+      techSelect.innerHTML = `<option value="">All Technicians</option>`;
+      modalTechSelect.innerHTML = `<option value="">Select Technician</option>`;
+
+      const uniqueTechs = Array.from(new Set(technicians));
+
+      uniqueTechs.forEach(tech => {
+        if(tech) {
+          techSelect.innerHTML += `<option value="${tech}">${tech}</option>`;
+          modalTechSelect.innerHTML += `<option value="${tech}">${tech}</option>`;
+        }
+      });
+    }
+
+    // 4. Update Summary Cards
+    function updateSummaryCards(data) {
+      let completedCount = 0;
+      let ecCount = 0;
+      let orcCount = 0;
+      let verifiedTotalCollection = 0;
+
+      data.forEach(item => {
+        const verStatus = (item.verification || 'Pending').trim();
+        const status = (item.status || '').trim();
+        const workType = (item.work_type || '').toUpperCase().trim();
+        const collectionVal = parseFloat(item.collections) || 0;
+
+        if (verStatus === 'Verified') {
+          verifiedTotalCollection += collectionVal;
+
+          if (status.toLowerCase() === 'completed') completedCount++;
+          if (workType === 'EC') ecCount++;
+          if (workType === 'ORC') orcCount++;
+        }
+      });
+
+      document.getElementById("cardCompletedCount").innerText = completedCount;
+      document.getElementById("cardEcCount").innerText = ecCount;
+      document.getElementById("cardOrcCount").innerText = orcCount;
+      document.getElementById("cardTotalCollection").innerText = "₹" + verifiedTotalCollection.toLocaleString('en-IN');
+    }
+
+    // 5. Render Table
+    function renderTable(data) {
+      const tbody = document.getElementById("taskTableBody");
+      tbody.innerHTML = "";
+
+      if (!data || data.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="12" class="text-center py-6 text-gray-500 font-medium">No records found in ${currentView === 'open' ? 'Open Tasks' : 'History'}</td></tr>`;
+        return;
+      }
+
+      data.forEach(item => {
+        const verStatus = item.verification || 'Pending';
+        
+        let formattedDate = 'N/A';
+        if (item.updated_date) {
+          const rawDate = item.updated_date.toString();
+          
+          if (rawDate.includes('T')) {
+            formattedDate = rawDate.split('T')[0];
+          } else if (rawDate.includes(' ')) {
+            formattedDate = rawDate.split(' ')[0];
+          } else {
+            formattedDate = rawDate;
+          }
+        }
+
+        const row = `
+          <tr class="border-b hover:bg-gray-50 text-sm">
+            <td class="p-2 border font-medium text-gray-700">${formattedDate}</td>
+            <td class="p-2 border font-medium">${item.customer_name || ''}</td>
+            <td class="p-2 border">${item.phone_no || ''}</td>
+            <td class="p-2 border font-mono text-blue-600">${item.complaint_no || ''}</td>
+            <td class="p-2 border">${item.brand || ''}</td>
+            <td class="p-2 border">${item.product || ''}</td>
+            <td class="p-2 border font-semibold">${item.warranty || 'N/A'}</td>
+            <td class="p-2 border">
+              <span class="px-2 py-1 rounded text-xs font-bold ${item.status === 'Completed' ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}">
+                ${item.status || ''}
+              </span>
+            </td>
+            <td class="p-2 border">${item.remarks || ''}</td>
+            <td class="p-2 border font-bold text-indigo-700">${item.work_type || ''}</td>
+            <td class="p-2 border font-bold text-gray-800">₹${item.collections || 0}</td>
+            <td class="p-2 border">
+              ${currentView === 'history' ? `
+                <select onchange="updateVerification(${item.rowIndex}, this.value)" class="p-1 border rounded text-xs font-bold transition-colors duration-150 ${verStatus === 'Verified' ? 'bg-green-100 text-green-800 border-green-400' : verStatus === 'Rejected' ? 'bg-red-100 text-red-800 border-red-400' : 'bg-yellow-50 text-yellow-800 border-yellow-300'}">
+                  <option value="Pending" ${verStatus === 'Pending' ? 'selected' : ''}>Pending</option>
+                  <option value="Verified" ${verStatus === 'Verified' ? 'selected' : ''}>Verified</option>
+                  <option value="Rejected" ${verStatus === 'Rejected' ? 'selected' : ''}>Rejected</option>
+                </select>
+              ` : `<span class="text-xs text-gray-400 font-semibold">N/A (Open)</span>`}
+            </td>
+          </tr>
+        `;
+        tbody.innerHTML += row;
+      });
+    }
+
+    // 6. Update Verification Status
+    function updateVerification(rowIndex, value) {
+      const item = historyTasks.find(t => t.rowIndex === rowIndex);
+      if(item) item.verification = value;
+      applyFilters();
+
+      fetch(SCRIPT_URL, {
+        method: "POST",
+        body: JSON.stringify({ rowIndex: rowIndex, verification: value })
+      }).catch(e => console.error("Error saving to sheet: ", e));
+    }
+
+    // 7. Filter Logic
+    function applyFilters() {
+      const search = document.getElementById("searchInput").value.toLowerCase().trim();
+      const status = document.getElementById("statusFilter").value;
+      const brand = document.getElementById("brandFilter").value;
+      const workType = document.getElementById("workTypeFilter").value;
+      const verification = document.getElementById("verificationFilter").value;
+      const selectedTech = document.getElementById("technicianFilter").value;
+      
+      const fromDateVal = document.getElementById("fromDateFilter").value;
+      const toDateVal = document.getElementById("toDateFilter").value;
+
+      const activeData = currentView === "open" ? openTasks : historyTasks;
+
+      const filtered = activeData.filter(item => {
+        const name = (item.customer_name || '').toString().toLowerCase();
+        const phone = (item.phone_no || '').toString().toLowerCase();
+        const complaint = (item.complaint_no || '').toString().toLowerCase();
+
+        const matchesSearch = search === "" || 
+                              name.includes(search) || 
+                              phone.includes(search) || 
+                              complaint.includes(search);
+
+        const matchesStatus = status === "" || item.status === status;
+        const matchesBrand = brand === "" || item.brand === brand;
+        const matchesWorkType = workType === "" || (item.work_type || '').toUpperCase().trim() === workType;
+        const matchesVer = verification === "" || (item.verification || 'Pending') === verification;
+        const matchesTech = selectedTech === "" || (item.technician || '').trim() === selectedTech;
+
+        let matchesDate = true;
+        if (item.updated_date && (fromDateVal || toDateVal)) {
+          const itemDateObj = new Date(item.updated_date);
+          
+          if (!isNaN(itemDateObj.getTime())) {
+            const formattedItemDate = itemDateObj.toISOString().split('T')[0];
+
+            if (fromDateVal && formattedItemDate < fromDateVal) {
+              matchesDate = false;
+            }
+            if (toDateVal && formattedItemDate > toDateVal) {
+              matchesDate = false;
+            }
+          }
+        }
+
+        return matchesSearch && matchesStatus && matchesBrand && matchesWorkType && matchesVer && matchesTech && matchesDate;
+      });
+
+      updateSummaryCards(filtered); 
+      renderTable(filtered);
+    }
+
+    // Modal Handlers
+    function openAddTechModal() { document.getElementById("addTechModal").classList.remove("hidden"); }
+    function closeAddTechModal() { 
+      document.getElementById("addTechModal").classList.add("hidden"); 
+      document.getElementById("newTechName").value = "";
+      document.getElementById("newTechPassword").value = "";
+    }
+
+    async function submitAddTechnician() {
+      const name = document.getElementById("newTechName").value.trim();
+      const password = document.getElementById("newTechPassword").value.trim();
+
+      if (!name || !password) {
+        alert("Please enter both Technician Name and Password!");
+        return;
+      }
+
+      const btn = document.getElementById("saveTechBtn");
+      btn.innerText = "Saving...";
+      btn.disabled = true;
+
+      try {
+        await fetch(SCRIPT_URL, {
+          method: "POST",
+          body: JSON.stringify({ action: "add_technician", technician_name: name, password: password })
+        });
+
+        alert("Technician added successfully!");
+        closeAddTechModal();
+        loadTasks();
+      } catch (err) {
+        alert("Failed to add technician.");
+      } finally {
+        btn.innerText = "Save Technician";
+        btn.disabled = false;
+      }
+    }
+
+    function openAssignModal() { 
+  closeAssignModal(); // ഫോം പൂർണ്ണമായും ക്ലിയർ ചെയ്ത ശേഷം മാത്രം തുറക്കുന്നു
+  document.getElementById("assignModal").classList.remove("hidden"); 
+}
+    function closeAssignModal() { 
+  document.getElementById("assignModal").classList.add("hidden"); 
+
+  // 1. തിരഞ്ഞെടുത്ത് വെച്ച ടെക്നീഷ്യൻ & ഓപ്ഷൻ റീസെറ്റ് ചെയ്യുന്നു
+  document.getElementById("modalTechnician").value = "";
+  document.getElementById("entryOption").value = "";
+
+  // 2. പഴയ ഫയൽ സെലക്ഷനും സ്റ്റാറ്റസും ക്ലിയർ ചെയ്യുന്നു
+  document.getElementById("excelFile").value = "";
+  document.getElementById("uploadStatus").innerText = "";
+  uploadedExcelData = []; // സ്റ്റോർ ചെയ്ത പഴയ എക്സൽ ഡാറ്റ ഡിലീറ്റ് ചെയ്യുന്നു
+
+  // 3. മാനുവൽ ഇൻപുട്ട് ഫീൽഡുകൾ റീസെറ്റ് ചെയ്യുന്നു
+  document.getElementById("mName").value = "";
+  document.getElementById("mPhone").value = "";
+  document.getElementById("mComplaint").value = "";
+  document.getElementById("mBrand").value = "";
+  document.getElementById("mProduct").value = "";
+  document.getElementById("mWarranty").value = "";
+  document.getElementById("mRemarks").value = "";
+
+  // 4. അപ്‌ലോഡ്/മാനുവൽ സെക്ഷനുകൾ ഹൈഡ് ചെയ്യുന്നു
+  document.getElementById("uploadSection").classList.add("hidden");
+  document.getElementById("manualEnterSection").classList.add("hidden");
+}
+
+    function handleOptionChange() {
+      const option = document.getElementById("entryOption").value;
+      document.getElementById("uploadSection").classList.toggle("hidden", option !== "upload");
+      document.getElementById("manualEnterSection").classList.toggle("hidden", option !== "enter");
+    }
+
+    function readExcelFile(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        try {
+          const data = new Uint8Array(evt.target.result);
+          const workbook = XLSX.read(data, {type: 'array'});
+          const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+          const rawRows = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+
+          uploadedExcelData = [];
+          for (let i = 1; i < rawRows.length; i++) {
+            const row = rawRows[i];
+            if (!row || row.length === 0) continue;
+            uploadedExcelData.push({
+              no: row[0] || "", age_days: row[1] || "", customer_name: row[2] || "",
+              phone_no: row[3] || "", phone_no_2: row[4] || "", area: row[5] || "",
+              pin_code: row[6] || "", city: row[7] || "", complaint_no: row[8] || "",
+              brand: row[9] || "", product: row[10] || "", model: row[11] || "",
+              complaint: row[12] || "", warranty: row[13] || "", status: row[14] || "", remarks: row[15] || ""
+            });
+          }
+          document.getElementById("uploadStatus").innerText = `✅ Read ${uploadedExcelData.length} records!`;
+        } catch (err) { alert("Invalid Excel file."); }
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    async function submitAssignTask() {
+      const tech = document.getElementById("modalTechnician").value;
+      const option = document.getElementById("entryOption").value;
+
+      if (!tech) { alert("Please select a Technician!"); return; }
+
+      let tasksToSend = [];
+      if (option === "upload") tasksToSend = uploadedExcelData;
+      else if (option === "enter") {
+        tasksToSend.push({
+          customer_name: document.getElementById("mName").value,
+          phone_no: document.getElementById("mPhone").value,
+          complaint_no: document.getElementById("mComplaint").value,
+          brand: document.getElementById("mBrand").value,
+          product: document.getElementById("mProduct").value,
+          warranty: document.getElementById("mWarranty").value,
+          remarks: document.getElementById("mRemarks").value
+        });
+      }
+
+      const btn = document.getElementById("submitTaskBtn");
+      btn.innerText = "Saving...";
+      btn.disabled = true;
+
+      try {
+        await fetch(SCRIPT_URL, {
+          method: "POST",
+          body: JSON.stringify({ action: "add_open_tasks", technician: tech, tasks: tasksToSend })
+        });
+        alert("Tasks assigned successfully!");
+        closeAssignModal();
+        loadTasks();
+      } catch (err) { alert("Failed to assign tasks."); }
+      finally { btn.innerText = "Submit Task"; btn.disabled = false; }
+    }
+
+    async function clearOpenTasks() {
+      if (!confirm("Clear all tasks from 'open_tasks'?")) return;
+      try {
+        await fetch(SCRIPT_URL, { method: "POST", body: JSON.stringify({ action: "clear_open_tasks" }) });
+        alert("Open Tasks cleared!");
+        loadTasks();
+      } catch (err) { alert("Failed to clear tasks."); }
+    }
+
+    window.onload = loadTasks;
+  </script>
+</head>
+<body class="bg-gray-100 p-6">
+  <div class="max-w-7xl mx-auto space-y-6">
+    
+    <!-- Top Action Bar -->
+    <div class="flex flex-wrap justify-between items-center gap-4">
+      <h1 class="text-3xl font-extrabold text-gray-800">Tasks Summary Dashboard</h1>
+      
+      <div class="flex flex-wrap gap-2">
+        <button onclick="openAddTechModal()" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-2 px-4 rounded text-sm shadow">
+          👤 Add Technician
+        </button>
+
+        <button onclick="openAssignModal()" class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded text-sm shadow">
+          ➕ Assign Tasks
+        </button>
+
+        <button id="clearTasksBtn" onclick="clearOpenTasks()" class="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded text-sm shadow">
+          🗑️ Clear Open Tasks
+        </button>
+
+        <button onclick="loadTasks()" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded text-sm shadow">
+          🔄 Refresh
+        </button>
+      </div>
+    </div>
+
+    <!-- Summary Cards -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="bg-gradient-to-r from-blue-500 to-indigo-600 text-white p-5 rounded-xl shadow">
+        <p class="text-xs uppercase font-semibold opacity-90">Completed (Verified)</p>
+        <h2 id="cardCompletedCount" class="text-3xl font-black mt-1">0</h2>
+      </div>
+      <div class="bg-gradient-to-r from-purple-500 to-pink-600 text-white p-5 rounded-xl shadow">
+        <p class="text-xs uppercase font-semibold opacity-90">EC Work Type (Verified)</p>
+        <h2 id="cardEcCount" class="text-3xl font-black mt-1">0</h2>
+      </div>
+      <div class="bg-gradient-to-r from-amber-500 to-orange-600 text-white p-5 rounded-xl shadow">
+        <p class="text-xs uppercase font-semibold opacity-90">ORC Work Type (Verified)</p>
+        <h2 id="cardOrcCount" class="text-3xl font-black mt-1">0</h2>
+      </div>
+      <div class="bg-gradient-to-r from-emerald-500 to-teal-600 text-white p-5 rounded-xl shadow">
+        <p class="text-xs uppercase font-semibold opacity-90">Total Collection (Verified)</p>
+        <h2 id="cardTotalCollection" class="text-3xl font-black mt-1">₹0</h2>
+      </div>
+    </div>
+
+    <!-- Main Data Container -->
+    <div class="bg-white p-6 rounded-xl shadow-md border border-gray-200">
+
+      <!-- Title & Toggle Switch Header -->
+      <div class="flex flex-wrap justify-between items-center mb-6 border-b pb-4 gap-4">
+        <span id="tableTitleLabel" class="text-sm font-bold text-blue-600 uppercase tracking-wide">
+          📜 History Sheet Data
+        </span>
+
+        <!-- TOGGLE SWITCH -->
+        <div class="flex items-center gap-3 bg-gray-100 p-2 rounded-xl border">
+          <span class="text-xs font-bold text-gray-700">History Data</span>
+          <label class="relative inline-flex items-center cursor-pointer">
+            <input type="checkbox" id="viewToggleSwitch" onchange="switchViewMode(this.checked)" class="sr-only peer">
+            <div class="w-11 h-6 bg-blue-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-orange-500"></div>
+          </label>
+          <span class="text-xs font-bold text-gray-700">Open Tasks Data</span>
+        </div>
+      </div>
+
+      <!-- Filters Header -->
+      <div class="grid grid-cols-1 md:grid-cols-4 lg:grid-cols-8 gap-3 mb-6">
+        <!-- 🌟 autocomplete="one-time-code" ചേർത്തിരിക്കുന്നു -->
+        <input type="text" id="searchInput" oninput="applyFilters()" autocomplete="one-time-code" placeholder="Search Name, Phone, Complaint..." class="p-2 border rounded-lg w-full text-sm outline-none col-span-2">
+        
+        <!-- DATE FILTERS -->
+        <input type="date" id="fromDateFilter" onchange="applyFilters()" class="p-2 border rounded-lg w-full text-sm outline-none text-gray-700" title="From Date">
+        <input type="date" id="toDateFilter" onchange="applyFilters()" class="p-2 border rounded-lg w-full text-sm outline-none text-gray-700" title="To Date">
+
+        <select id="technicianFilter" onchange="applyFilters()" class="p-2 border rounded-lg w-full text-sm font-semibold text-blue-900 bg-blue-50 outline-none">
+          <option value="">All Technicians</option>
+        </select>
+
+        <select id="statusFilter" onchange="applyFilters()" class="p-2 border rounded-lg w-full text-sm outline-none">
+          <option value="">All Statuses</option>
+          <option value="Spare Pending">⚙️ Spare Pending</option>
+            <option value="Customer Rescheduled">📅 Customer Rescheduled</option>
+            <option value="Call Not Responding">🔇 Call Not Responding</option>
+            <option value="Completed">✅ Completed</option>
+            <option value="Cancelled">❌ Cancelled</option>
+        </select>
+
+        <select id="workTypeFilter" onchange="applyFilters()" class="p-2 border rounded-lg w-full text-sm outline-none">
+          <option value="">All Work Types</option>
+          <option value="EC">EC</option>
+          <option value="ORC">ORC</option>
+        </select>
+
+        <select id="brandFilter" onchange="applyFilters()" class="p-2 border rounded-lg w-full text-sm outline-none">
+          <option value="">All Brands</option>
+            
+            <option value="Crompton">Crompton</option>
+            <option value="Luker">Luker</option>
+            <option value="Atomberg">Atomberg</option>
+            <option value="Orient">Orient</option>
+            <option value="RR">RR</option>
+            <option value="Watts">Watts</option>
+            <option value="Khul">Khul</option>
+            <option value="Other">Other</option>
+        </select>
+
+        <select id="verificationFilter" onchange="applyFilters()" class="p-2 border rounded-lg w-full text-sm outline-none">
+          <option value="">All Verification</option>
+          <option value="Verified">Verified Only</option>
+          <option value="Under Verification">Pending</option>
+          <option value="Rejected">Rejected</option>
+        </select>
+      </div>
+
+      <!-- Data Table -->
+      <div class="overflow-x-auto rounded-lg border border-gray-200">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="bg-gray-100 text-xs font-bold text-gray-700 uppercase">
+              <th class="p-3 border-b">Date</th>
+              <th class="p-3 border-b">Customer Name</th>
+              <th class="p-3 border-b">Phone No</th>
+              <th class="p-3 border-b">Complaint No</th>
+              <th class="p-3 border-b">Brand</th>
+              <th class="p-3 border-b">Product</th>
+              <th class="p-3 border-b">Warranty</th>
+              <th class="p-3 border-b">Status</th>
+              <th class="p-3 border-b">Remarks</th>
+              <th class="p-3 border-b">Work Type</th>
+              <th class="p-3 border-b">Collections</th>
+              <th class="p-3 border-b">Verification</th>
+            </tr>
+          </thead>
+          <tbody id="taskTableBody">
+            <!-- Dynamic Rows -->
+          </tbody>
+        </table>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- MODAL 1: ADD TECHNICIAN -->
+  <div id="addTechModal" class="fixed inset-0 bg-black bg-opacity-50 hidden flex justify-center items-center z-50 p-4">
+    <div class="bg-white w-full max-w-md rounded-xl shadow-2xl p-6 space-y-4">
+      <div class="flex justify-between items-center border-b pb-3">
+        <h3 class="text-lg font-bold text-gray-800">Add New Technician</h3>
+        <button onclick="closeAddTechModal()" class="text-gray-400 hover:text-red-500 font-extrabold text-xl">&times;</button>
+      </div>
+      <div class="space-y-3">
+        <input type="text" id="newTechName" placeholder="Technician Name" class="w-full p-2 border rounded-lg text-sm bg-gray-50">
+        <input type="password" id="newTechPassword" placeholder="Password" class="w-full p-2 border rounded-lg text-sm bg-gray-50">
+      </div>
+      <div class="flex justify-end gap-2 pt-3 border-t">
+        <button onclick="closeAddTechModal()" class="px-4 py-2 bg-gray-200 rounded text-xs font-bold">Cancel</button>
+        <button id="saveTechBtn" onclick="submitAddTechnician()" class="px-4 py-2 bg-purple-600 text-white rounded text-xs font-bold">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: ASSIGN TASK -->
+  <div id="assignModal" class="fixed inset-0 bg-black bg-opacity-50 hidden flex justify-center items-center z-50 p-4">
+    <div class="bg-white w-full max-w-lg rounded-xl shadow-2xl p-6 space-y-4">
+      <div class="flex justify-between items-center border-b pb-3">
+        <h3 class="text-lg font-bold text-gray-800">Assign Tasks</h3>
+        <button onclick="closeAssignModal()" class="text-gray-400 hover:text-red-500 font-extrabold text-xl">&times;</button>
+      </div>
+      <select id="modalTechnician" class="w-full p-2 border rounded-lg text-sm bg-gray-50">
+        <option value="">Select Technician</option>
+      </select>
+      <select id="entryOption" onchange="handleOptionChange()" class="w-full p-2 border rounded-lg text-sm bg-gray-50">
+        <option value="">-- Choose Option --</option>
+        <option value="upload">Upload Excel Sheet</option>
+        <option value="enter">Enter Data Manually</option>
+      </select>
+      <div id="uploadSection" class="hidden border p-3 rounded-lg bg-green-50">
+        <input type="file" id="excelFile" accept=".xlsx, .xls, .csv" onchange="readExcelFile(event)" class="text-xs w-full">
+        <p id="uploadStatus" class="text-xs font-semibold text-green-700 mt-1"></p>
+      </div>
+      <div id="manualEnterSection" class="hidden space-y-2 border p-3 rounded-lg bg-blue-50">
+        <div class="grid grid-cols-2 gap-2">
+          <input type="text" id="mName" placeholder="Customer Name *" class="p-2 border rounded text-xs">
+          <input type="text" id="mPhone" placeholder="Phone No *" class="p-2 border rounded text-xs">
+          <input type="text" id="mComplaint" placeholder="Complaint No" class="p-2 border rounded text-xs">
+          <input type="text" id="mBrand" placeholder="Brand" class="p-2 border rounded text-xs">
+          <input type="text" id="mProduct" placeholder="Product" class="p-2 border rounded text-xs">
+          <input type="text" id="mWarranty" placeholder="Warranty (IW/OW)" class="p-2 border rounded text-xs">
+        </div>
+        <input type="text" id="mRemarks" placeholder="Remarks" class="p-2 border rounded text-xs w-full mt-2">
+      </div>
+      <div class="flex justify-end gap-2 pt-3 border-t">
+        <button onclick="closeAssignModal()" class="px-4 py-2 bg-gray-200 rounded text-xs font-bold">Cancel</button>
+        <button id="submitTaskBtn" onclick="submitAssignTask()" class="px-4 py-2 bg-green-600 text-white rounded text-xs font-bold">Submit</button>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>
